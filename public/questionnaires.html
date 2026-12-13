@@ -1,0 +1,66 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Questionnaire Creator</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="questionnaire-page">
+  <main class="questionnaire-container">
+    <header class="questionnaire-header">
+      <div>
+        <a class="back-link" href="dashboard.html">← Back to Dashboard</a>
+        <h1>Questionnaire Creator</h1>
+        <p>Create and manage your questionnaires.</p>
+      </div>
+    </header>
+
+    <section class="creator-panel">
+      <form id="questionnaireForm">
+        <div class="field-group">
+          <label for="title">Questionnaire title</label>
+          <input id="title" name="title" type="text"
+            placeholder="Enter questionnaire title" required>
+        </div>
+
+        <div class="field-group">
+          <label for="description">Description</label>
+          <textarea id="description" name="description" rows="3"
+            placeholder="Explain what this questionnaire is about"></textarea>
+        </div>
+
+        <div class="questions-heading">
+          <div>
+            <h2>Questions</h2>
+            <p>Add the questions participants will answer.</p>
+          </div>
+          <button type="button" id="addQuestionButton" class="secondary-button">
+            + Add question
+          </button>
+        </div>
+
+        <div id="questionsList"></div>
+
+        <div class="creator-actions">
+          <button type="submit" id="saveButton" class="primary-button">
+            Save questionnaire
+          </button>
+          <p id="formMessage" role="status"></p>
+        </div>
+      </form>
+    </section>
+
+    <section class="saved-questionnaires">
+      <h2>My Questionnaires</h2>
+      <p>Questionnaires you have saved will appear here.</p>
+      <div id="questionnaireList">
+        <p class="empty-message">Loading questionnaires...</p>
+      </div>
+    </section>
+  </main>
+
+  <script src="js/questionnaires.js"></script>
+</body>
+</html>

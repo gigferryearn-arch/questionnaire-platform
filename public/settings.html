@@ -1,0 +1,70 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Settings | Questionnaire Platform</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="questionnaire-page">
+
+    <main class="questionnaire-container">
+
+        <header class="questionnaire-header">
+            <div>
+                <a href="dashboard.html" class="back-link">
+                    ← Back to Dashboard
+                </a>
+                <h1>Account Settings</h1>
+                <p>View your account information and manage your session.</p>
+            </div>
+        </header>
+
+        <section class="creator-panel">
+
+            <h2>Profile Information</h2>
+            <p>Your account details.</p>
+
+            <div class="field-group">
+                <label>Full Name</label>
+                <input type="text" id="settingsName" readonly>
+            </div>
+
+            <div class="field-group">
+                <label>Email Address</label>
+                <input type="email" id="settingsEmail" readonly>
+            </div>
+
+            <div class="field-group">
+                <label>Account Role</label>
+                <input type="text" id="settingsRole" readonly>
+            </div>
+
+            <p id="settingsMessage" role="status"></p>
+
+        </section>
+
+        <section class="creator-panel">
+
+            <h2>Account Security</h2>
+            <p>Your account is protected by your login session.</p>
+
+            <button type="button" id="logoutButton"
+                class="primary-button">
+                Sign Out
+            </button>
+
+        </section>
+
+        <footer class="dashboard-footer">
+            <p>Questionnaire Management Platform</p>
+            <span>Secure workspace</span>
+        </footer>
+
+    </main>
+
+    <script src="js/settings.js"></script>
+
+</body>
+</html>

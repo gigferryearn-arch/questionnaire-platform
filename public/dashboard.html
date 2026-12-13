@@ -1,0 +1,137 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard | Questionnaire Platform</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="dashboard-body">
+
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-brand">
+            <div class="brand-icon"><i>Q</i></div>
+            <div>
+                <h2>Questionnaire</h2>
+                <span>Management Platform</span>
+            </div>
+        </div>
+
+        <div class="sidebar-label">WORKSPACE</div>
+
+        <nav class="sidebar-nav">
+            <a href="dashboard.html" class="nav-link active"><span>▦</span> Dashboard</a>
+            <a href="questionnaires.html" class="nav-link"><span>▤</span> My Questionnaires</a>
+            <a href="responses.html" class="nav-link"><span>▥</span> Responses</a>
+            <a href="reports.html" class="nav-link"><span>▧</span> Reports & Analytics</a>
+            <a href="admins.html" class="nav-link"><span>♙</span> Manage Admins</a>
+        </nav>
+
+        <div class="sidebar-bottom">
+            <div class="sidebar-label">ACCOUNT</div>
+            <a href="settings.html" class="nav-link"><span>⚙</span> Settings</a>
+
+            <div class="sidebar-profile">
+                <div class="profile-avatar" id="profileAvatar">Q</div>
+                <div class="profile-details">
+                    <strong id="sidebarName">Loading...</strong>
+                    <span id="sidebarRole">Owner</span>
+                </div>
+            </div>
+
+            <button id="logoutButton" class="sidebar-logout">
+                <span>↪</span> Sign Out
+            </button>
+        </div>
+    </aside>
+
+    <main class="dashboard-main">
+        <header class="topbar">
+            <button id="menuButton" class="menu-button" aria-label="Toggle menu">☰</button>
+            <div>
+                <h3>Dashboard Overview</h3>
+                <p>Manage your questionnaire workspace.</p>
+            </div>
+            <div class="topbar-account">
+                <div class="topbar-avatar" id="topAvatar">Q</div>
+            </div>
+        </header>
+
+        <div class="dashboard-content">
+            <section class="welcome-section">
+                <div>
+                    <span class="welcome-label">OVERVIEW</span>
+                    <h1 id="welcomeMessage">Welcome back!</h1>
+                    <p>Here's what's happening in your workspace.</p>
+                </div>
+                <a href="questionnaires.html" class="primary-action">+ Create Questionnaire</a>
+            </section>
+
+            <section class="statistics-grid">
+                <div class="stat-card">
+                    <div class="stat-icon blue">▤</div>
+                    <p>Total Questionnaires</p>
+                    <h2 id="questionnaireCount">0</h2>
+                    <span>Your questionnaires</span>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon green">▥</div>
+                    <p>Total Responses</p>
+                    <h2 id="responseCount">0</h2>
+                    <span>Participant submissions</span>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon purple">♙</div>
+                    <p>Administrators</p>
+                    <h2 id="adminCount">0</h2>
+                    <span>Authorized team members</span>
+                </div>
+            </section>
+
+            <section class="dashboard-panel">
+                <div class="panel-heading">
+                    <div>
+                        <h2>Quick Actions</h2>
+                        <p>Choose what you want to do next.</p>
+                    </div>
+                </div>
+
+                <div class="quick-actions">
+                    <a href="questionnaires.html" class="action-card">
+                        <span class="action-symbol">+</span>
+                        <div><h3>Create Questionnaire</h3><p>Build a new questionnaire.</p></div>
+                    </a>
+
+                    <a href="questionnaires.html" class="action-card">
+                        <span class="action-symbol">▤</span>
+                        <div><h3>Manage Questionnaires</h3><p>View and manage your forms.</p></div>
+                    </a>
+
+                    <a href="responses.html" class="action-card">
+                        <span class="action-symbol">▥</span>
+                        <div><h3>View Responses</h3><p>Review submitted answers.</p></div>
+                    </a>
+
+                    <a href="reports.html" class="action-card">
+                        <span class="action-symbol">▧</span>
+                        <div><h3>Reports & Analytics</h3><p>Explore questionnaire performance.</p></div>
+                    </a>
+
+                    <a href="admins.html" class="action-card">
+                        <span class="action-symbol">♙</span>
+                        <div><h3>Manage Administrators</h3><p>Control team access.</p></div>
+                    </a>
+                </div>
+            </section>
+
+            <footer class="dashboard-footer">
+                <p>Questionnaire Management Platform</p>
+                <span>Secure workspace</span>
+            </footer>
+        </div>
+    </main>
+
+    <script src="js/dashboard.js"></script>
+</body>
+</html>

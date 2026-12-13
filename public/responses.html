@@ -1,0 +1,57 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Questionnaire Responses</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body class="responses-page">
+
+  <main class="responses-container">
+
+    <header class="responses-topbar">
+      <a href="/dashboard.html" class="back-link">← Back to Dashboard</a>
+      <h1>Questionnaire Responses</h1>
+      <p>Review and export participant submissions.</p>
+    </header>
+
+    <section class="responses-panel">
+      <h2>My Questionnaires</h2>
+      <p>Select a questionnaire to view its responses.</p>
+
+      <div id="responseQuestionnaires">
+        <p>Loading questionnaires...</p>
+      </div>
+    </section>
+
+    <section class="responses-panel" id="responseDetails" hidden>
+      <div class="responses-detail-header">
+        <div>
+          <h2 id="selectedQuestionnaireTitle"></h2>
+          <p id="selectedQuestionnaireCount"></p>
+        </div>
+
+        <button
+          type="button"
+          id="exportResponsesButton"
+          class="primary-button"
+          disabled
+        >
+          Export CSV
+        </button>
+      </div>
+
+      <div id="participantResponses">
+        <p>Select a questionnaire to see submissions.</p>
+      </div>
+    </section>
+
+    <p id="responsesMessage" role="status"></p>
+
+  </main>
+
+  <script src="/js/responses.js"></script>
+</body>
+</html>

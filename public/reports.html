@@ -1,0 +1,87 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reports & Analytics | Questionnaire Platform</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="reports-page">
+    <main class="reports-container">
+        <header class="reports-header">
+            <div>
+                <a href="dashboard.html" class="back-link">← Back to Dashboard</a>
+                <h1>Reports & Analytics</h1>
+                <p>Understand your questionnaires and participant activity.</p>
+            </div>
+            <button type="button" id="refreshReports" class="primary-button">Refresh Reports</button>
+        </header>
+
+        <p id="reportsMessage" role="status">Loading analytics...</p>
+
+        <section class="report-stat-grid">
+            <article class="report-stat-card">
+                <span>Total Questionnaires</span>
+                <strong id="reportTotalQuestionnaires">0</strong>
+            </article>
+            <article class="report-stat-card">
+                <span>Published</span>
+                <strong id="reportPublished">0</strong>
+            </article>
+            <article class="report-stat-card">
+                <span>Drafts</span>
+                <strong id="reportDrafts">0</strong>
+            </article>
+            <article class="report-stat-card">
+                <span>Total Responses</span>
+                <strong id="reportTotalResponses">0</strong>
+            </article>
+            <article class="report-stat-card">
+                <span>Total Questions</span>
+                <strong id="reportTotalQuestions">0</strong>
+            </article>
+        </section>
+
+        <section class="report-panel">
+            <h2>Monthly Response Activity</h2>
+            <p>Responses received during the last six months.</p>
+            <div id="monthlyChart" class="monthly-chart">
+                <p>No response activity available yet.</p>
+            </div>
+        </section>
+
+        <section class="report-panel">
+            <div class="report-table-heading">
+                <div>
+                    <h2>Questionnaire Performance</h2>
+                    <p>Compare responses across your questionnaires.</p>
+                </div>
+                <button type="button" id="exportReport" class="secondary-button">Export CSV</button>
+            </div>
+
+            <div class="report-table-wrapper">
+                <table class="report-table">
+                    <thead>
+                        <tr>
+                            <th>Questionnaire</th>
+                            <th>Status</th>
+                            <th>Responses</th>
+                            <th>Created</th>
+                        </tr>
+                    </thead>
+                    <tbody id="performanceTable">
+                        <tr><td colspan="4">Loading reports...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <p class="reports-footer">
+            Reports include data from your shared workspace.
+        </p>
+    </main>
+
+    <script src="js/reports.js"></script>
+</body>
+</html>

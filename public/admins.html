@@ -1,0 +1,103 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Management | Questionnaire Platform</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+
+    <div class="dashboard-container">
+
+        <header class="dashboard-header">
+            <div>
+                <h1>Admin Management</h1>
+                <p>Manage administrators who help operate your platform.</p>
+            </div>
+
+            <div>
+                <a href="/dashboard.html" class="btn">Back to Dashboard</a>
+            </div>
+        </header>
+
+        <main>
+            <section class="dashboard-card">
+                <h2>Add Administrator</h2>
+                <p>Create an administrator account.</p>
+
+                <form id="addAdminForm">
+                    <div class="form-group">
+                        <label for="adminName">Full Name</label>
+                        <input
+                            type="text"
+                            id="adminName"
+                            placeholder="Enter administrator's full name"
+                            required
+                        >
+                    </div>
+
+                    <div class="form-group">
+                        <label for="adminEmail">Email Address</label>
+                        <input
+                            type="email"
+                            id="adminEmail"
+                            placeholder="Enter email address"
+                            required
+                        >
+                    </div>
+
+                    <div class="form-group">
+                        <label for="adminPassword">Password</label>
+                        <input
+                            type="password"
+                            id="adminPassword"
+                            placeholder="Create a password"
+                            minlength="8"
+                            required
+                        >
+                    </div>
+
+                    <button type="submit" id="createAdminButton">
+                        Create Administrator
+                    </button>
+                </form>
+
+                <p id="adminMessage"></p>
+            </section>
+
+            <section class="dashboard-card">
+                <h2>Administrators</h2>
+                <p>View and manage administrator accounts.</p>
+
+                <div id="adminsLoading">Loading administrators...</div>
+
+                <div class="table-responsive">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Name</th>
+                                <th>Email</th>
+                                <th>Status</th>
+                                <th>Date Created</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="adminsTableBody">
+                        </tbody>
+                    </table>
+                </div>
+
+                <p id="adminsEmptyMessage" hidden>
+                    No administrators have been created yet.
+                </p>
+            </section>
+        </main>
+
+    </div>
+
+    <script src="/js/admins.js"></script>
+</body>
+</html>
