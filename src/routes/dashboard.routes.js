@@ -1,7 +1,7 @@
 
 const express = require("express");
 const jwt = require("jsonwebtoken");
-const db = require("../database/db");
+const pool = require("../database/postgres");
 
 const router = express.Router();
 
@@ -9,7 +9,7 @@ const router = express.Router();
 // AUTHENTICATION
 // ========================================
 
-function authenticateToken(req, res, next) {
+async function authenticateToken(req, res, next) {
     const authHeader = req.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -32,11 +32,14 @@ function authenticateToken(req, res, next) {
             process.env.JWT_SECRET
         );
 
-        const user = db.prepare(`
-            SELECT id, full_name, email, role, is_active, owner_id
-            FROM users
-            WHERE id = ?
-        `).get(decoded.id);
+        const result = await pool.query(
+            `SELECT id, full_name, email, role, is_active, owner_id
+             FROM users
+             WHERE id = $1`,
+            [decoded.id]
+        );
+
+        const user = result.rows[0];
 
         if (!user) {
             return res.status(401).json({
@@ -45,7 +48,7 @@ function authenticateToken(req, res, next) {
             });
         }
 
-        if (user.is_active === 0) {
+        if (Number(user.is_active) === 0) {
             return res.status(403).json({
                 status: "error",
                 message: "Your account has been deactivated."
@@ -69,28 +72,46 @@ function authenticateToken(req, res, next) {
             });
         }
 
-        const owner = db.prepare(`
-            SELECT id
-            FROM users
-            WHERE id = ? AND role = 'owner'
-        `).get(workspaceOwnerId);
+        const ownerResult = await pool.query(
+            `SELECT id
+             FROM users
+             WHERE id = $1 AND role = 'owner'`,
+            [workspaceOwnerId]
+        );
 
-        if (!owner) {
+        if (ownerResult.rows.length === 0) {
             return res.status(403).json({
                 status: "error",
                 message: "The workspace owner account could not be found."
             });
         }
 
+        user.id = Number(user.id);
+        user.owner_id = user.owner_id === null
+            ? null
+            : Number(user.owner_id);
+
         req.user = user;
-        req.workspaceOwnerId = workspaceOwnerId;
+        req.workspaceOwnerId = Number(workspaceOwnerId);
 
         next();
 
     } catch (error) {
-        return res.status(401).json({
+        if (
+            error.name === "JsonWebTokenError" ||
+            error.name === "TokenExpiredError"
+        ) {
+            return res.status(401).json({
+                status: "error",
+                message: "Your login session has expired. Please log in again."
+            });
+        }
+
+        console.error("Dashboard authentication error:", error);
+
+        return res.status(500).json({
             status: "error",
-            message: "Your login session has expired. Please log in again."
+            message: "Could not authenticate dashboard request."
         });
     }
 }
@@ -99,30 +120,33 @@ function authenticateToken(req, res, next) {
 // DASHBOARD STATISTICS
 // ========================================
 
-router.get("/stats", authenticateToken, (req, res) => {
+router.get("/stats", authenticateToken, async (req, res) => {
     try {
         const ownerId = req.workspaceOwnerId;
 
-        const questionnaires = db.prepare(`
-            SELECT COUNT(*) AS total
-            FROM questionnaires
-            WHERE owner_id = ?
-        `).get(ownerId).total;
+        const questionnairesResult = await pool.query(
+            `SELECT COUNT(*) AS total
+             FROM questionnaires
+             WHERE owner_id = $1`,
+            [ownerId]
+        );
 
-        const responses = db.prepare(`
-            SELECT COUNT(*) AS total
-            FROM responses r
-            INNER JOIN questionnaires q
+        const responsesResult = await pool.query(
+            `SELECT COUNT(*) AS total
+             FROM responses r
+             INNER JOIN questionnaires q
                 ON r.questionnaire_id = q.id
-            WHERE q.owner_id = ?
-        `).get(ownerId).total;
+             WHERE q.owner_id = $1`,
+            [ownerId]
+        );
 
-        const administrators = db.prepare(`
-            SELECT COUNT(*) AS total
-            FROM users
-            WHERE role = 'admin'
-            AND owner_id = ?
-        `).get(ownerId).total;
+        const administratorsResult = await pool.query(
+            `SELECT COUNT(*) AS total
+             FROM users
+             WHERE role = 'admin'
+             AND owner_id = $1`,
+            [ownerId]
+        );
 
         res.json({
             status: "success",
@@ -133,9 +157,15 @@ router.get("/stats", authenticateToken, (req, res) => {
                 role: req.user.role
             },
             statistics: {
-                questionnaires,
-                responses,
-                administrators
+                questionnaires: Number(
+                    questionnairesResult.rows[0].total
+                ),
+                responses: Number(
+                    responsesResult.rows[0].total
+                ),
+                administrators: Number(
+                    administratorsResult.rows[0].total
+                )
             }
         });
 
@@ -153,79 +183,107 @@ router.get("/stats", authenticateToken, (req, res) => {
 // REPORTS AND ANALYTICS
 // ========================================
 
-router.get("/analytics", authenticateToken, (req, res) => {
+router.get("/analytics", authenticateToken, async (req, res) => {
     try {
         const ownerId = req.workspaceOwnerId;
 
-        const questionnaireStats = db.prepare(`
-            SELECT
+        const questionnaireStatsResult = await pool.query(
+            `SELECT
                 COUNT(*) AS total,
-                SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS published,
-                SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS drafts
-            FROM questionnaires
-            WHERE owner_id = ?
-        `).get(ownerId);
+                COUNT(*) FILTER (
+                    WHERE status = 'published'
+                ) AS published,
+                COUNT(*) FILTER (
+                    WHERE status = 'draft'
+                ) AS drafts
+             FROM questionnaires
+             WHERE owner_id = $1`,
+            [ownerId]
+        );
 
-        const responseStats = db.prepare(`
-            SELECT
+        const responseStatsResult = await pool.query(
+            `SELECT
                 COUNT(r.id) AS total,
-                COUNT(DISTINCT r.questionnaire_id) AS questionnaires_with_responses
-            FROM responses r
-            INNER JOIN questionnaires q
+                COUNT(DISTINCT r.questionnaire_id)
+                    AS questionnaires_with_responses
+             FROM responses r
+             INNER JOIN questionnaires q
                 ON r.questionnaire_id = q.id
-            WHERE q.owner_id = ?
-        `).get(ownerId);
+             WHERE q.owner_id = $1`,
+            [ownerId]
+        );
 
-        const monthlyResponses = db.prepare(`
-            SELECT
-                strftime('%Y-%m', r.submitted_at) AS month,
+        const monthlyResponsesResult = await pool.query(
+            `SELECT
+                TO_CHAR(
+                    DATE_TRUNC('month', r.submitted_at),
+                    'YYYY-MM'
+                ) AS month,
                 COUNT(*) AS total
-            FROM responses r
-            INNER JOIN questionnaires q
+             FROM responses r
+             INNER JOIN questionnaires q
                 ON r.questionnaire_id = q.id
-            WHERE q.owner_id = ?
-            AND r.submitted_at >= datetime('now', '-6 months')
-            GROUP BY strftime('%Y-%m', r.submitted_at)
-            ORDER BY month ASC
-        `).all(ownerId);
+             WHERE q.owner_id = $1
+             AND r.submitted_at >= NOW() - INTERVAL '6 months'
+             GROUP BY DATE_TRUNC('month', r.submitted_at)
+             ORDER BY DATE_TRUNC('month', r.submitted_at) ASC`,
+            [ownerId]
+        );
 
-        const questionnairePerformance = db.prepare(`
-            SELECT
+        const questionnairePerformanceResult = await pool.query(
+            `SELECT
                 q.id,
                 q.title,
                 q.status,
                 q.created_at,
                 COUNT(r.id) AS response_count
-            FROM questionnaires q
-            LEFT JOIN responses r
+             FROM questionnaires q
+             LEFT JOIN responses r
                 ON r.questionnaire_id = q.id
-            WHERE q.owner_id = ?
-            GROUP BY q.id
-            ORDER BY response_count DESC, q.created_at DESC
-        `).all(ownerId);
+             WHERE q.owner_id = $1
+             GROUP BY q.id
+             ORDER BY COUNT(r.id) DESC, q.created_at DESC`,
+            [ownerId]
+        );
 
-        const totalQuestions = db.prepare(`
-            SELECT COUNT(*) AS total
-            FROM questions qu
-            INNER JOIN questionnaires q
+        const totalQuestionsResult = await pool.query(
+            `SELECT COUNT(*) AS total
+             FROM questions qu
+             INNER JOIN questionnaires q
                 ON qu.questionnaire_id = q.id
-            WHERE q.owner_id = ?
-        `).get(ownerId).total;
+             WHERE q.owner_id = $1`,
+            [ownerId]
+        );
+
+        const questionnaireStats = questionnaireStatsResult.rows[0];
+        const responseStats = responseStatsResult.rows[0];
+
+        const monthlyResponses = monthlyResponsesResult.rows.map(row => ({
+            month: row.month,
+            total: Number(row.total)
+        }));
+
+        const questionnairePerformance =
+            questionnairePerformanceResult.rows.map(row => ({
+                ...row,
+                id: Number(row.id),
+                response_count: Number(row.response_count)
+            }));
 
         res.json({
             status: "success",
             analytics: {
                 questionnaires: {
-                    total: questionnaireStats.total || 0,
-                    published: questionnaireStats.published || 0,
-                    drafts: questionnaireStats.drafts || 0
+                    total: Number(questionnaireStats.total),
+                    published: Number(questionnaireStats.published),
+                    drafts: Number(questionnaireStats.drafts)
                 },
                 responses: {
-                    total: responseStats.total || 0,
+                    total: Number(responseStats.total),
                     questionnairesWithResponses:
-                        responseStats.questionnaires_with_responses || 0
+                        Number(responseStats.questionnaires_with_responses)
                 },
-                totalQuestions,
+                totalQuestions: Number(totalQuestionsResult.rows[0].total),
                 monthlyResponses,
                 questionnairePerformance
             }

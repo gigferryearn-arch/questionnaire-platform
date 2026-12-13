@@ -2,66 +2,9 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const db = require("../database/db");
+const pool = require("../database/postgres");
 
 const router = express.Router();
-
-// ========================================
-// DATABASE MIGRATION
-// ========================================
-
-function ensureColumn(table, column, definition) {
-    const columns = db.prepare(`PRAGMA table_info(${table})`).all();
-
-    if (!columns.some(item => item.name === column)) {
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-    }
-}
-
-ensureColumn("users", "is_active", "INTEGER NOT NULL DEFAULT 1");
-ensureColumn("users", "owner_id", "INTEGER");
-
-// Connect the existing owner to their own workspace.
-const existingOwner = db.prepare(`
-    SELECT id
-    FROM users
-    WHERE role = 'owner'
-    ORDER BY id ASC
-    LIMIT 1
-`).get();
-
-if (existingOwner) {
-    db.prepare(`
-        UPDATE users
-        SET owner_id = id
-        WHERE role = 'owner' AND owner_id IS NULL
-    `).run();
-
-    // Connect existing administrators to the owner.
-    db.prepare(`
-        UPDATE users
-        SET owner_id = ?
-        WHERE role = 'admin' AND owner_id IS NULL
-    `).run(existingOwner.id);
-
-    // Move any questionnaires previously created by administrators
-    // into the owner's workspace.
-    const admins = db.prepare(`
-        SELECT id
-        FROM users
-        WHERE role = 'admin' AND owner_id = ?
-    `).all(existingOwner.id);
-
-    const moveQuestionnaires = db.prepare(`
-        UPDATE questionnaires
-        SET owner_id = ?
-        WHERE owner_id = ?
-    `);
-
-    for (const admin of admins) {
-        moveQuestionnaires.run(existingOwner.id, admin.id);
-    }
-}
 
 // ========================================
 // VALIDATION
@@ -76,7 +19,7 @@ function isValidEmail(email) {
 // AUTHENTICATION
 // ========================================
 
-function authenticateToken(req, res, next) {
+async function authenticateToken(req, res, next) {
     const authHeader = req.headers.authorization;
     const token = authHeader && authHeader.split(" ")[1];
 
@@ -97,11 +40,14 @@ function authenticateToken(req, res, next) {
 
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-        const user = db.prepare(`
-            SELECT id, full_name, email, role, is_active, owner_id
-            FROM users
-            WHERE id = ?
-        `).get(decoded.id);
+        const result = await pool.query(
+            `SELECT id, full_name, email, role, is_active, owner_id
+             FROM users
+             WHERE id = $1`,
+            [decoded.id]
+        );
+
+        const user = result.rows[0];
 
         if (!user || !user.is_active) {
             return res.status(401).json({
@@ -118,9 +64,10 @@ function authenticateToken(req, res, next) {
         }
 
         if (user.role === "owner" && !user.owner_id) {
-            db.prepare(`
-                UPDATE users SET owner_id = id WHERE id = ?
-            `).run(user.id);
+            await pool.query(
+                "UPDATE users SET owner_id = id WHERE id = $1",
+                [user.id]
+            );
 
             user.owner_id = user.id;
         }
@@ -132,7 +79,13 @@ function authenticateToken(req, res, next) {
             });
         }
 
+        user.id = Number(user.id);
+        user.owner_id = user.owner_id === null
+            ? null
+            : Number(user.owner_id);
+
         req.user = user;
+
         req.workspaceOwnerId = user.role === "owner"
             ? user.id
             : user.owner_id;
@@ -140,9 +93,19 @@ function authenticateToken(req, res, next) {
         next();
 
     } catch (error) {
-        return res.status(403).json({
+        if (error.name === "JsonWebTokenError" ||
+            error.name === "TokenExpiredError") {
+            return res.status(403).json({
+                status: "error",
+                message: "Invalid or expired login session."
+            });
+        }
+
+        console.error("Authentication error:", error);
+
+        return res.status(500).json({
             status: "error",
-            message: "Invalid or expired login session."
+            message: "Authentication failed."
         });
     }
 }
@@ -163,6 +126,8 @@ function requireOwner(req, res, next) {
 // ========================================
 
 router.post("/register", async (req, res) => {
+    const client = await pool.connect();
+
     try {
         const { full_name, email, password } = req.body;
 
@@ -194,24 +159,37 @@ router.post("/register", async (req, res) => {
             });
         }
 
-        const ownerExists = db.prepare(`
-            SELECT id FROM users WHERE role = 'owner' LIMIT 1
-        `).get();
+        const cleanEmail = email.toLowerCase().trim();
+        const cleanName = full_name.trim();
 
-        if (ownerExists) {
+        await client.query("BEGIN");
+
+        // Serialize owner registration to prevent multiple first owners.
+        await client.query(
+            "LOCK TABLE users IN EXCLUSIVE MODE"
+        );
+
+        const ownerExists = await client.query(
+            "SELECT id FROM users WHERE role = 'owner' LIMIT 1"
+        );
+
+        if (ownerExists.rows.length > 0) {
+            await client.query("ROLLBACK");
+
             return res.status(403).json({
                 status: "error",
                 message: "Owner registration is closed."
             });
         }
 
-        const cleanEmail = email.toLowerCase().trim();
+        const existingUser = await client.query(
+            "SELECT id FROM users WHERE email = $1",
+            [cleanEmail]
+        );
 
-        const existingUser = db.prepare(`
-            SELECT id FROM users WHERE email = ?
-        `).get(cleanEmail);
+        if (existingUser.rows.length > 0) {
+            await client.query("ROLLBACK");
 
-        if (existingUser) {
             return res.status(409).json({
                 status: "error",
                 message: "An account with this email already exists."
@@ -220,41 +198,47 @@ router.post("/register", async (req, res) => {
 
         const hashedPassword = await bcrypt.hash(password, 12);
 
-        const result = db.prepare(`
-            INSERT INTO users (
+        const result = await client.query(
+            `INSERT INTO users (
                 full_name, email, password, role, is_active
             )
-            VALUES (?, ?, ?, 'owner', 1)
-        `).run(
-            full_name.trim(),
-            cleanEmail,
-            hashedPassword
+            VALUES ($1, $2, $3, 'owner', 1)
+            RETURNING id`,
+            [cleanName, cleanEmail, hashedPassword]
         );
 
-        const ownerId = Number(result.lastInsertRowid);
+        const ownerId = Number(result.rows[0].id);
 
-        db.prepare(`
-            UPDATE users SET owner_id = id WHERE id = ?
-        `).run(ownerId);
+        await client.query(
+            "UPDATE users SET owner_id = id WHERE id = $1",
+            [ownerId]
+        );
+
+        await client.query("COMMIT");
 
         res.status(201).json({
             status: "success",
             message: "Owner account created successfully.",
             user: {
                 id: ownerId,
-                full_name: full_name.trim(),
+                full_name: cleanName,
                 email: cleanEmail,
                 role: "owner"
             }
         });
 
     } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+
         console.error("Registration error:", error);
 
         res.status(500).json({
             status: "error",
             message: "Registration failed."
         });
+
+    } finally {
+        client.release();
     }
 });
 
@@ -278,11 +262,14 @@ router.post("/login", async (req, res) => {
             });
         }
 
-        const user = db.prepare(`
-            SELECT *
-            FROM users
-            WHERE email = ?
-        `).get(email.toLowerCase().trim());
+        const result = await pool.query(
+            `SELECT *
+             FROM users
+             WHERE email = $1`,
+            [email.toLowerCase().trim()]
+        );
+
+        const user = result.rows[0];
 
         if (!user) {
             return res.status(401).json({
@@ -319,7 +306,7 @@ router.post("/login", async (req, res) => {
 
         const token = jwt.sign(
             {
-                id: user.id,
+                id: Number(user.id),
                 email: user.email,
                 role: user.role
             },
@@ -332,7 +319,7 @@ router.post("/login", async (req, res) => {
             message: "Login successful.",
             token,
             user: {
-                id: user.id,
+                id: Number(user.id),
                 full_name: user.full_name,
                 email: user.email,
                 role: user.role
@@ -355,24 +342,32 @@ router.post("/login", async (req, res) => {
 // ========================================
 
 // LIST ADMINISTRATORS
+
 router.get(
     "/admins",
     authenticateToken,
     requireOwner,
-    (req, res) => {
+    async (req, res) => {
         try {
-            const admins = db.prepare(`
-                SELECT
+            const result = await pool.query(
+                `SELECT
                     id,
                     full_name,
                     email,
                     role,
                     is_active,
                     created_at
-                FROM users
-                WHERE role = 'admin' AND owner_id = ?
-                ORDER BY created_at DESC
-            `).all(req.workspaceOwnerId);
+                 FROM users
+                 WHERE role = 'admin' AND owner_id = $1
+                 ORDER BY created_at DESC`,
+                [req.workspaceOwnerId]
+            );
+
+            const admins = result.rows.map(admin => ({
+                ...admin,
+                id: Number(admin.id),
+                is_active: Number(admin.is_active)
+            }));
 
             res.json({
                 status: "success",
@@ -391,6 +386,7 @@ router.get(
 );
 
 // CREATE ADMINISTRATOR
+
 router.post(
     "/admins",
     authenticateToken,
@@ -435,12 +431,14 @@ router.post(
             }
 
             const cleanEmail = email.toLowerCase().trim();
+            const cleanName = full_name.trim();
 
-            const existingUser = db.prepare(`
-                SELECT id FROM users WHERE email = ?
-            `).get(cleanEmail);
+            const existingUser = await pool.query(
+                "SELECT id FROM users WHERE email = $1",
+                [cleanEmail]
+            );
 
-            if (existingUser) {
+            if (existingUser.rows.length > 0) {
                 return res.status(409).json({
                     status: "error",
                     message: "An account with this email already exists."
@@ -449,8 +447,8 @@ router.post(
 
             const hashedPassword = await bcrypt.hash(password, 12);
 
-            const result = db.prepare(`
-                INSERT INTO users (
+            const result = await pool.query(
+                `INSERT INTO users (
                     full_name,
                     email,
                     password,
@@ -458,20 +456,22 @@ router.post(
                     is_active,
                     owner_id
                 )
-                VALUES (?, ?, ?, 'admin', 1, ?)
-            `).run(
-                full_name.trim(),
-                cleanEmail,
-                hashedPassword,
-                req.workspaceOwnerId
+                VALUES ($1, $2, $3, 'admin', 1, $4)
+                RETURNING id`,
+                [
+                    cleanName,
+                    cleanEmail,
+                    hashedPassword,
+                    req.workspaceOwnerId
+                ]
             );
 
             res.status(201).json({
                 status: "success",
                 message: "Administrator created successfully.",
                 admin: {
-                    id: result.lastInsertRowid,
-                    full_name: full_name.trim(),
+                    id: Number(result.rows[0].id),
+                    full_name: cleanName,
                     email: cleanEmail,
                     role: "admin",
                     is_active: 1
@@ -480,6 +480,13 @@ router.post(
 
         } catch (error) {
             console.error("Create administrator error:", error);
+
+            if (error.code === "23505") {
+                return res.status(409).json({
+                    status: "error",
+                    message: "An account with this email already exists."
+                });
+            }
 
             res.status(500).json({
                 status: "error",
@@ -490,11 +497,12 @@ router.post(
 );
 
 // UPDATE ADMINISTRATOR
+
 router.put(
     "/admins/:id",
     authenticateToken,
     requireOwner,
-    (req, res) => {
+    async (req, res) => {
         try {
             const adminId = Number(req.params.id);
             const { full_name, email } = req.body;
@@ -525,43 +533,46 @@ router.put(
                 });
             }
 
-            const admin = db.prepare(`
-                SELECT id
-                FROM users
-                WHERE id = ? AND role = 'admin' AND owner_id = ?
-            `).get(adminId, req.workspaceOwnerId);
+            const cleanEmail = email.toLowerCase().trim();
 
-            if (!admin) {
+            const admin = await pool.query(
+                `SELECT id
+                 FROM users
+                 WHERE id = $1 AND role = 'admin' AND owner_id = $2`,
+                [adminId, req.workspaceOwnerId]
+            );
+
+            if (admin.rows.length === 0) {
                 return res.status(404).json({
                     status: "error",
                     message: "Administrator not found."
                 });
             }
 
-            const cleanEmail = email.toLowerCase().trim();
+            const duplicate = await pool.query(
+                `SELECT id
+                 FROM users
+                 WHERE email = $1 AND id != $2`,
+                [cleanEmail, adminId]
+            );
 
-            const duplicate = db.prepare(`
-                SELECT id
-                FROM users
-                WHERE email = ? AND id != ?
-            `).get(cleanEmail, adminId);
-
-            if (duplicate) {
+            if (duplicate.rows.length > 0) {
                 return res.status(409).json({
                     status: "error",
                     message: "This email address is already in use."
                 });
             }
 
-            db.prepare(`
-                UPDATE users
-                SET full_name = ?, email = ?
-                WHERE id = ? AND role = 'admin' AND owner_id = ?
-            `).run(
-                full_name.trim(),
-                cleanEmail,
-                adminId,
-                req.workspaceOwnerId
+            await pool.query(
+                `UPDATE users
+                 SET full_name = $1, email = $2
+                 WHERE id = $3 AND role = 'admin' AND owner_id = $4`,
+                [
+                    full_name.trim(),
+                    cleanEmail,
+                    adminId,
+                    req.workspaceOwnerId
+                ]
             );
 
             res.json({
@@ -572,6 +583,13 @@ router.put(
         } catch (error) {
             console.error("Update administrator error:", error);
 
+            if (error.code === "23505") {
+                return res.status(409).json({
+                    status: "error",
+                    message: "This email address is already in use."
+                });
+            }
+
             res.status(500).json({
                 status: "error",
                 message: "Could not update administrator."
@@ -581,11 +599,12 @@ router.put(
 );
 
 // ACTIVATE OR DEACTIVATE ADMINISTRATOR
+
 router.patch(
     "/admins/:id/status",
     authenticateToken,
     requireOwner,
-    (req, res) => {
+    async (req, res) => {
         try {
             const adminId = Number(req.params.id);
             const { is_active } = req.body;
@@ -601,17 +620,19 @@ router.patch(
                 });
             }
 
-            const result = db.prepare(`
-                UPDATE users
-                SET is_active = ?
-                WHERE id = ? AND role = 'admin' AND owner_id = ?
-            `).run(
-                is_active ? 1 : 0,
-                adminId,
-                req.workspaceOwnerId
+            const result = await pool.query(
+                `UPDATE users
+                 SET is_active = $1
+                 WHERE id = $2 AND role = 'admin' AND owner_id = $3
+                 RETURNING id`,
+                [
+                    is_active ? 1 : 0,
+                    adminId,
+                    req.workspaceOwnerId
+                ]
             );
 
-            if (result.changes === 0) {
+            if (result.rows.length === 0) {
                 return res.status(404).json({
                     status: "error",
                     message: "Administrator not found."
@@ -637,11 +658,12 @@ router.patch(
 );
 
 // DELETE ADMINISTRATOR
+
 router.delete(
     "/admins/:id",
     authenticateToken,
     requireOwner,
-    (req, res) => {
+    async (req, res) => {
         try {
             const adminId = Number(req.params.id);
 
@@ -652,12 +674,14 @@ router.delete(
                 });
             }
 
-            const result = db.prepare(`
-                DELETE FROM users
-                WHERE id = ? AND role = 'admin' AND owner_id = ?
-            `).run(adminId, req.workspaceOwnerId);
+            const result = await pool.query(
+                `DELETE FROM users
+                 WHERE id = $1 AND role = 'admin' AND owner_id = $2
+                 RETURNING id`,
+                [adminId, req.workspaceOwnerId]
+            );
 
-            if (result.changes === 0) {
+            if (result.rows.length === 0) {
                 return res.status(404).json({
                     status: "error",
                     message: "Administrator not found."

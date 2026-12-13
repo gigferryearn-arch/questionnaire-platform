@@ -5,8 +5,10 @@ const path = require("path");
 
 require("dotenv").config();
 
-const db = require("./database/db");
+// PostgreSQL connection.
+const pool = require("./database/postgres");
 
+// API routes.
 const authRoutes = require("./routes/auth.routes");
 const dashboardRoutes = require("./routes/dashboard.routes");
 const questionnaireRoutes = require("./routes/questionnaires.routes");
@@ -39,21 +41,23 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Database health check.
-app.get("/api/database", (req, res) => {
+// PostgreSQL database health check.
+app.get("/api/database", async (req, res) => {
   try {
-    const tables = db.prepare(`
-      SELECT name
-      FROM sqlite_master
-      WHERE type = 'table'
-      ORDER BY name
-    `).all();
+    const result = await pool.query(`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_type = 'BASE TABLE'
+      ORDER BY table_name
+    `);
 
     res.json({
       status: "success",
-      message: "Database connected successfully.",
-      tables: tables.map(table => table.name)
+      message: "PostgreSQL database connected successfully.",
+      tables: result.rows.map(table => table.table_name)
     });
+
   } catch (error) {
     console.error("Database check error:", error);
 
@@ -81,5 +85,5 @@ app.use("/api", (req, res) => {
 const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {
-  console.log(`Questionnaire platform running at http://localhost:${PORT}`);
+  console.log(`Questionnaire platform running on port ${PORT}`);
 });

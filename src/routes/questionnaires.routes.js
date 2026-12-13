@@ -2,7 +2,7 @@
 const express = require("express");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
-const db = require("../database/db");
+const pool = require("../database/postgres");
 
 const router = express.Router();
 
@@ -18,26 +18,11 @@ const allowedTypes = [
   "rating"
 ];
 
-// Add publishing columns if they do not already exist.
-function ensureColumn(table, column, definition) {
-  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+// ========================================
+// AUTHENTICATION
+// ========================================
 
-  if (!columns.some(item => item.name === column)) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-  }
-}
-
-ensureColumn("questionnaires", "public_token", "TEXT");
-ensureColumn("questionnaires", "published_at", "DATETIME");
-
-db.exec(`
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_questionnaires_public_token
-  ON questionnaires(public_token)
-`);
-
-// Authenticate owner and administrators.
-// Both use the same owner's workspace.
-function authenticateToken(req, res, next) {
+async function authenticateToken(req, res, next) {
   const authHeader = req.headers.authorization;
   const token = authHeader && authHeader.split(" ")[1];
 
@@ -47,14 +32,23 @@ function authenticateToken(req, res, next) {
     });
   }
 
+  if (!process.env.JWT_SECRET) {
+    return res.status(500).json({
+      message: "Authentication is not configured."
+    });
+  }
+
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    const user = db.prepare(`
-      SELECT id, full_name, email, role, is_active, owner_id
-      FROM users
-      WHERE id = ?
-    `).get(decoded.id);
+    const result = await pool.query(
+      `SELECT id, full_name, email, role, is_active, owner_id
+       FROM users
+       WHERE id = $1`,
+      [decoded.id]
+    );
+
+    const user = result.rows[0];
 
     if (!user) {
       return res.status(401).json({
@@ -62,7 +56,7 @@ function authenticateToken(req, res, next) {
       });
     }
 
-    if (user.is_active === 0) {
+    if (Number(user.is_active) === 0) {
       return res.status(403).json({
         message: "Your account has been deactivated."
       });
@@ -83,36 +77,57 @@ function authenticateToken(req, res, next) {
       });
     }
 
-    const owner = db.prepare(`
-      SELECT id
-      FROM users
-      WHERE id = ? AND role = 'owner'
-    `).get(workspaceOwnerId);
+    const owner = await pool.query(
+      `SELECT id
+       FROM users
+       WHERE id = $1 AND role = 'owner'`,
+      [workspaceOwnerId]
+    );
 
-    if (!owner) {
+    if (owner.rows.length === 0) {
       return res.status(403).json({
         message: "The workspace owner account could not be found."
       });
     }
 
-    req.user = user;
-    req.workspaceOwnerId = workspaceOwnerId;
+    req.user = {
+      ...user,
+      id: Number(user.id),
+      owner_id: user.owner_id === null
+        ? null
+        : Number(user.owner_id)
+    };
+
+    req.workspaceOwnerId = Number(workspaceOwnerId);
 
     next();
 
   } catch (error) {
-    return res.status(403).json({
-      message: "Invalid or expired login session."
+    if (
+      error.name === "JsonWebTokenError" ||
+      error.name === "TokenExpiredError"
+    ) {
+      return res.status(403).json({
+        message: "Invalid or expired login session."
+      });
+    }
+
+    console.error("Questionnaire authentication error:", error);
+
+    return res.status(500).json({
+      message: "Authentication failed."
     });
   }
 }
 
-// Generate a unique permanent public link token.
+// ========================================
+// HELPERS
+// ========================================
+
 function createPublicToken() {
   return crypto.randomBytes(18).toString("base64url");
 }
 
-// Validate Gmail addresses.
 function isValidGmail(email) {
   if (typeof email !== "string") {
     return false;
@@ -128,7 +143,6 @@ function isValidGmail(email) {
     !value.includes(".@");
 }
 
-// Safely read question options from the database.
 function parseOptions(options) {
   try {
     const parsed = options ? JSON.parse(options) : [];
@@ -138,7 +152,6 @@ function parseOptions(options) {
   }
 }
 
-// Check whether an answer is empty.
 function isEmptyAnswer(value) {
   return value === undefined ||
     value === null ||
@@ -146,8 +159,13 @@ function isEmptyAnswer(value) {
     (Array.isArray(value) && value.length === 0);
 }
 
+// ========================================
 // CREATE QUESTIONNAIRE
-router.post("/", authenticateToken, (req, res) => {
+// ========================================
+
+router.post("/", authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+
   try {
     const { title, description, questions } = req.body;
 
@@ -194,25 +212,35 @@ router.post("/", authenticateToken, (req, res) => {
       }
     }
 
-    const createQuestionnaire = db.transaction(() => {
-      const result = db.prepare(`
-        INSERT INTO questionnaires (
-          owner_id,
-          title,
-          description,
-          status
-        )
-        VALUES (?, ?, ?, 'draft')
-      `).run(
+    await client.query("BEGIN");
+
+    const result = await client.query(
+      `INSERT INTO questionnaires (
+        owner_id,
+        title,
+        description,
+        status
+      )
+      VALUES ($1, $2, $3, 'draft')
+      RETURNING id`,
+      [
         req.workspaceOwnerId,
         title.trim(),
         typeof description === "string" ? description.trim() : ""
-      );
+      ]
+    );
 
-      const questionnaireId = result.lastInsertRowid;
+    const questionnaireId = Number(result.rows[0].id);
 
-      const insertQuestion = db.prepare(`
-        INSERT INTO questions (
+    for (let index = 0; index < questions.length; index++) {
+      const question = questions[index];
+
+      const options = Array.isArray(question.options)
+        ? question.options.map(option => option.trim())
+        : null;
+
+      await client.query(
+        `INSERT INTO questions (
           questionnaire_id,
           question_text,
           question_type,
@@ -220,27 +248,18 @@ router.post("/", authenticateToken, (req, res) => {
           required,
           position
         )
-        VALUES (?, ?, ?, ?, 1, ?)
-      `);
-
-      questions.forEach((question, index) => {
-        const options = Array.isArray(question.options)
-          ? question.options.map(option => option.trim())
-          : null;
-
-        insertQuestion.run(
+        VALUES ($1, $2, $3, $4, 1, $5)`,
+        [
           questionnaireId,
           question.question_text.trim(),
           question.question_type,
           options ? JSON.stringify(options) : null,
           index + 1
-        );
-      });
+        ]
+      );
+    }
 
-      return questionnaireId;
-    });
-
-    const questionnaireId = createQuestionnaire();
+    await client.query("COMMIT");
 
     res.status(201).json({
       message: "Questionnaire created successfully.",
@@ -248,19 +267,27 @@ router.post("/", authenticateToken, (req, res) => {
     });
 
   } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+
     console.error("Create questionnaire error:", error);
 
     res.status(500).json({
       message: "Could not create questionnaire."
     });
+
+  } finally {
+    client.release();
   }
 });
 
+// ========================================
 // LIST QUESTIONNAIRES
-router.get("/", authenticateToken, (req, res) => {
+// ========================================
+
+router.get("/", authenticateToken, async (req, res) => {
   try {
-    const questionnaires = db.prepare(`
-      SELECT
+    const result = await pool.query(
+      `SELECT
         q.id,
         q.title,
         q.description,
@@ -271,12 +298,22 @@ router.get("/", authenticateToken, (req, res) => {
         COUNT(DISTINCT qu.id) AS question_count,
         COUNT(DISTINCT r.id) AS response_count
       FROM questionnaires q
-      LEFT JOIN questions qu ON qu.questionnaire_id = q.id
-      LEFT JOIN responses r ON r.questionnaire_id = q.id
-      WHERE q.owner_id = ?
+      LEFT JOIN questions qu
+        ON qu.questionnaire_id = q.id
+      LEFT JOIN responses r
+        ON r.questionnaire_id = q.id
+      WHERE q.owner_id = $1
       GROUP BY q.id
-      ORDER BY q.created_at DESC
-    `).all(req.workspaceOwnerId);
+      ORDER BY q.created_at DESC`,
+      [req.workspaceOwnerId]
+    );
+
+    const questionnaires = result.rows.map(questionnaire => ({
+      ...questionnaire,
+      id: Number(questionnaire.id),
+      question_count: Number(questionnaire.question_count),
+      response_count: Number(questionnaire.response_count)
+    }));
 
     res.json({ questionnaires });
 
@@ -289,8 +326,11 @@ router.get("/", authenticateToken, (req, res) => {
   }
 });
 
+// ========================================
 // PUBLISH QUESTIONNAIRE
-router.post("/:id/publish", authenticateToken, (req, res) => {
+// ========================================
+
+router.post("/:id/publish", authenticateToken, async (req, res) => {
   try {
     const questionnaireId = Number(req.params.id);
 
@@ -300,11 +340,14 @@ router.post("/:id/publish", authenticateToken, (req, res) => {
       });
     }
 
-    const questionnaire = db.prepare(`
-      SELECT id, public_token
-      FROM questionnaires
-      WHERE id = ? AND owner_id = ?
-    `).get(questionnaireId, req.workspaceOwnerId);
+    const result = await pool.query(
+      `SELECT id, public_token
+       FROM questionnaires
+       WHERE id = $1 AND owner_id = $2`,
+      [questionnaireId, req.workspaceOwnerId]
+    );
+
+    const questionnaire = result.rows[0];
 
     if (!questionnaire) {
       return res.status(404).json({
@@ -312,13 +355,14 @@ router.post("/:id/publish", authenticateToken, (req, res) => {
       });
     }
 
-    const questionCount = db.prepare(`
-      SELECT COUNT(*) AS total
-      FROM questions
-      WHERE questionnaire_id = ?
-    `).get(questionnaireId).total;
+    const countResult = await pool.query(
+      `SELECT COUNT(*) AS total
+       FROM questions
+       WHERE questionnaire_id = $1`,
+      [questionnaireId]
+    );
 
-    if (questionCount === 0) {
+    if (Number(countResult.rows[0].total) === 0) {
       return res.status(400).json({
         message: "Add at least one question before publishing."
       });
@@ -329,27 +373,29 @@ router.post("/:id/publish", authenticateToken, (req, res) => {
     if (!publicToken) {
       publicToken = createPublicToken();
 
-      db.prepare(`
-        UPDATE questionnaires
-        SET public_token = ?,
-            status = 'published',
-            published_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND owner_id = ?
-      `).run(
-        publicToken,
-        questionnaireId,
-        req.workspaceOwnerId
+      await pool.query(
+        `UPDATE questionnaires
+         SET public_token = $1,
+             status = 'published',
+             published_at = CURRENT_TIMESTAMP
+         WHERE id = $2 AND owner_id = $3`,
+        [
+          publicToken,
+          questionnaireId,
+          req.workspaceOwnerId
+        ]
       );
 
     } else {
-      db.prepare(`
-        UPDATE questionnaires
-        SET status = 'published',
-            published_at = COALESCE(published_at, CURRENT_TIMESTAMP)
-        WHERE id = ? AND owner_id = ?
-      `).run(
-        questionnaireId,
-        req.workspaceOwnerId
+      await pool.query(
+        `UPDATE questionnaires
+         SET status = 'published',
+             published_at = COALESCE(published_at, CURRENT_TIMESTAMP)
+         WHERE id = $1 AND owner_id = $2`,
+        [
+          questionnaireId,
+          req.workspaceOwnerId
+        ]
       );
     }
 
@@ -368,8 +414,11 @@ router.post("/:id/publish", authenticateToken, (req, res) => {
   }
 });
 
+// ========================================
 // UNPUBLISH QUESTIONNAIRE
-router.post("/:id/unpublish", authenticateToken, (req, res) => {
+// ========================================
+
+router.post("/:id/unpublish", authenticateToken, async (req, res) => {
   try {
     const questionnaireId = Number(req.params.id);
 
@@ -379,16 +428,18 @@ router.post("/:id/unpublish", authenticateToken, (req, res) => {
       });
     }
 
-    const result = db.prepare(`
-      UPDATE questionnaires
-      SET status = 'draft'
-      WHERE id = ? AND owner_id = ?
-    `).run(
-      questionnaireId,
-      req.workspaceOwnerId
+    const result = await pool.query(
+      `UPDATE questionnaires
+       SET status = 'draft'
+       WHERE id = $1 AND owner_id = $2
+       RETURNING id`,
+      [
+        questionnaireId,
+        req.workspaceOwnerId
+      ]
     );
 
-    if (result.changes === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({
         message: "Questionnaire not found."
       });
@@ -407,14 +458,20 @@ router.post("/:id/unpublish", authenticateToken, (req, res) => {
   }
 });
 
+// ========================================
 // GET PUBLIC QUESTIONNAIRE
-router.get("/public/:token", (req, res) => {
+// ========================================
+
+router.get("/public/:token", async (req, res) => {
   try {
-    const questionnaire = db.prepare(`
-      SELECT id, title, description
-      FROM questionnaires
-      WHERE public_token = ? AND status = 'published'
-    `).get(req.params.token);
+    const result = await pool.query(
+      `SELECT id, title, description
+       FROM questionnaires
+       WHERE public_token = $1 AND status = 'published'`,
+      [req.params.token]
+    );
+
+    const questionnaire = result.rows[0];
 
     if (!questionnaire) {
       return res.status(404).json({
@@ -422,18 +479,22 @@ router.get("/public/:token", (req, res) => {
       });
     }
 
-    const questions = db.prepare(`
-      SELECT
+    const questionResult = await pool.query(
+      `SELECT
         id,
         question_text,
         question_type,
         options,
         position
-      FROM questions
-      WHERE questionnaire_id = ?
-      ORDER BY position ASC
-    `).all(questionnaire.id).map(question => ({
+       FROM questions
+       WHERE questionnaire_id = $1
+       ORDER BY position ASC`,
+      [questionnaire.id]
+    );
+
+    const questions = questionResult.rows.map(question => ({
       ...question,
+      id: Number(question.id),
       required: 1,
       options: parseOptions(question.options)
     }));
@@ -441,6 +502,7 @@ router.get("/public/:token", (req, res) => {
     res.json({
       questionnaire: {
         ...questionnaire,
+        id: Number(questionnaire.id),
         questions
       }
     });
@@ -454,14 +516,22 @@ router.get("/public/:token", (req, res) => {
   }
 });
 
+// ========================================
 // SUBMIT PUBLIC RESPONSE
-router.post("/public/:token/responses", (req, res) => {
+// ========================================
+
+router.post("/public/:token/responses", async (req, res) => {
+  const client = await pool.connect();
+
   try {
-    const questionnaire = db.prepare(`
-      SELECT id
-      FROM questionnaires
-      WHERE public_token = ? AND status = 'published'
-    `).get(req.params.token);
+    const questionnaireResult = await client.query(
+      `SELECT id
+       FROM questionnaires
+       WHERE public_token = $1 AND status = 'published'`,
+      [req.params.token]
+    );
+
+    const questionnaire = questionnaireResult.rows[0];
 
     if (!questionnaire) {
       return res.status(404).json({
@@ -475,7 +545,6 @@ router.post("/public/:token/responses", (req, res) => {
       answers
     } = req.body;
 
-    // NAME IS COMPULSORY.
     if (
       typeof participant_name !== "string" ||
       !participant_name.trim()
@@ -493,7 +562,6 @@ router.post("/public/:token/responses", (req, res) => {
       });
     }
 
-    // GMAIL ADDRESS IS COMPULSORY.
     if (!isValidGmail(participant_email)) {
       return res.status(400).json({
         message: "A valid Gmail address ending in @gmail.com is required."
@@ -508,12 +576,15 @@ router.post("/public/:token/responses", (req, res) => {
       });
     }
 
-    const questions = db.prepare(`
-      SELECT id, question_text, question_type, options
-      FROM questions
-      WHERE questionnaire_id = ?
-      ORDER BY position ASC
-    `).all(questionnaire.id);
+    const questionResult = await client.query(
+      `SELECT id, question_text, question_type, options
+       FROM questions
+       WHERE questionnaire_id = $1
+       ORDER BY position ASC`,
+      [questionnaire.id]
+    );
+
+    const questions = questionResult.rows;
 
     if (questions.length === 0) {
       return res.status(400).json({
@@ -521,7 +592,6 @@ router.post("/public/:token/responses", (req, res) => {
       });
     }
 
-    // EVERY QUESTION MUST BE ANSWERED.
     if (answers.length !== questions.length) {
       return res.status(400).json({
         message: "Please answer every question."
@@ -529,7 +599,7 @@ router.post("/public/:token/responses", (req, res) => {
     }
 
     const questionMap = new Map(
-      questions.map(question => [question.id, question])
+      questions.map(question => [Number(question.id), question])
     );
 
     const submittedIds = new Set();
@@ -563,7 +633,6 @@ router.post("/public/:token/responses", (req, res) => {
 
       const options = parseOptions(question.options);
 
-      // MULTIPLE CHOICE AND DROPDOWN.
       if (
         question.question_type === "multiple_choice" ||
         question.question_type === "dropdown"
@@ -578,7 +647,6 @@ router.post("/public/:token/responses", (req, res) => {
         }
       }
 
-      // CHECKBOX: AT LEAST ONE VALID OPTION.
       if (question.question_type === "checkbox") {
         if (
           !Array.isArray(value) ||
@@ -594,7 +662,6 @@ router.post("/public/:token/responses", (req, res) => {
         }
       }
 
-      // TEXT, LONG TEXT, EMAIL AND DATE.
       if (
         ["short_text", "long_text", "email", "date"].includes(
           question.question_type
@@ -606,7 +673,6 @@ router.post("/public/:token/responses", (req, res) => {
         });
       }
 
-      // EMAIL QUESTION VALIDATION.
       if (question.question_type === "email") {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) {
           return res.status(400).json({
@@ -615,7 +681,6 @@ router.post("/public/:token/responses", (req, res) => {
         }
       }
 
-      // NUMBER QUESTION VALIDATION.
       if (question.question_type === "number") {
         if (
           (typeof value !== "number" && typeof value !== "string") ||
@@ -628,7 +693,6 @@ router.post("/public/:token/responses", (req, res) => {
         }
       }
 
-      // RATING MUST BE BETWEEN 1 AND 5.
       if (question.question_type === "rating") {
         if (
           !Number.isInteger(Number(value)) ||
@@ -641,7 +705,6 @@ router.post("/public/:token/responses", (req, res) => {
         }
       }
 
-      // DATE QUESTION VALIDATION.
       if (question.question_type === "date") {
         const date = new Date(`${value}T00:00:00`);
 
@@ -678,44 +741,43 @@ router.post("/public/:token/responses", (req, res) => {
       });
     }
 
-    // SAVE RESPONSE AND ALL ANSWERS IN ONE DATABASE TRANSACTION.
-    const saveResponse = db.transaction(() => {
-      const responseResult = db.prepare(`
-        INSERT INTO responses (
-          questionnaire_id,
-          participant_name,
-          participant_email
-        )
-        VALUES (?, ?, ?)
-      `).run(
+    // Save response and answers atomically.
+    await client.query("BEGIN");
+
+    const responseResult = await client.query(
+      `INSERT INTO responses (
+        questionnaire_id,
+        participant_name,
+        participant_email
+      )
+      VALUES ($1, $2, $3)
+      RETURNING id`,
+      [
         questionnaire.id,
         cleanName,
         cleanEmail
-      );
+      ]
+    );
 
-      const responseId = responseResult.lastInsertRowid;
+    const responseId = Number(responseResult.rows[0].id);
 
-      const insertAnswer = db.prepare(`
-        INSERT INTO answers (
+    for (const answer of validatedAnswers) {
+      await client.query(
+        `INSERT INTO answers (
           response_id,
           question_id,
           answer_text
         )
-        VALUES (?, ?, ?)
-      `);
-
-      for (const answer of validatedAnswers) {
-        insertAnswer.run(
+        VALUES ($1, $2, $3)`,
+        [
           responseId,
           answer.questionId,
           answer.answerText
-        );
-      }
+        ]
+      );
+    }
 
-      return responseId;
-    });
-
-    const responseId = saveResponse();
+    await client.query("COMMIT");
 
     res.status(201).json({
       message: "Your response has been submitted successfully.",
@@ -723,11 +785,16 @@ router.post("/public/:token/responses", (req, res) => {
     });
 
   } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+
     console.error("Submit response error:", error);
 
     res.status(500).json({
       message: "Could not submit your response."
     });
+
+  } finally {
+    client.release();
   }
 });
 
